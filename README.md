@@ -129,3 +129,18 @@ ruff check .
 ## License
 
 MIT © 2026 proofgauge
+
+### Using Studio in a narrow window
+
+At widths up to 800 px, use the Settings and Preview links to move between the controls and a full-width image. The browser test checks both links, the rendered preview width and the form labels at eight window sizes.
+
+Start Studio on the loopback interface. With Node.js, Playwright and its Chromium
+browser installed for testing, run this command in another terminal from the
+repository root, substituting the local URL printed by Studio.
+
+```sh
+node tests/check-studio.cjs http://127.0.0.1:8000/
+```
+
+Set `STUDIO_BROWSER` to `firefox` or `webkit` to run the same test with the
+corresponding installed Playwright browser.

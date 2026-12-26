@@ -34,8 +34,48 @@ a.dl.primary{background:#06b6d4;border-color:#22d3ee;color:#04101d}
 .stats{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);background:#08101e;border:1px solid var(--border);border-radius:6px;padding:10px;line-height:1.6;white-space:pre-line}
 main{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 #preview{max-width:100%;max-height:86vh;border:1px solid var(--border);border-radius:8px;box-shadow:0 16px 48px rgba(0,0,0,.6)}
+
+:root { color-scheme: dark; }
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+button:focus-visible, a:focus-visible {
+  outline: 3px solid #88dbff;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}
+
+nav { display: none; }
+aside, main { min-width: 0; }
+aside { overflow-wrap: anywhere; }
+aside select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+main img { box-sizing: border-box; min-width: 0; height: auto; object-fit: contain; }
+@media (max-width: 800px) {
+  body { flex-direction: column; }
+  nav {
+    position: sticky; top: 0; z-index: 2; display: flex;
+    background: #0c111c; border-bottom: 1px solid #30394c;
+  }
+  nav a {
+    flex: 1; text-align: center; padding: 14px 6px; color: #cce7ff;
+    font-size: 14px; line-height: 20px; text-underline-offset: 4px;
+  }
+  nav a:focus-visible { outline-offset: -4px; }
+  aside, main {
+    width: 100%; box-sizing: border-box; scroll-margin-top: 56px;
+  }
+  aside { padding: 16px; border-right: 0; }
+  aside input[type=range] { margin-inline: 0; min-height: 28px; }
+  aside select, aside button { min-height: 38px; }
+  main { padding: 12px; flex: none; }
+  main img { width: 100%; max-height: none; }
+}
 </style></head><body>
-<aside>
+<nav aria-label="Studio sections">
+  <a href="#settings">Settings</a>
+  <a href="#stage">Preview</a>
+</nav>
+<aside id="settings" tabindex="-1">
 <div><h1>ROBOTARM STUDIO</h1><div class="sub">6-DOF IK · Minimum-Jerk · Torque Telemetry · MIT</div></div>
 <label>Preset<select id="preset">__OPTIONS__</select></label>
 <label><span class="row"><span>Target shift X</span><span id="v_tx">0.00 m</span></span><input id="tx" type="range" min="-0.2" max="0.2" step="0.01" value="0"/></label>
@@ -51,7 +91,7 @@ main{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 </div>
 <div class="stats" id="stats">Loading telemetry...</div>
 </aside>
-<main><img id="preview" alt="Robotic arm simulation"/></main>
+<main id="stage" tabindex="-1"><img id="preview" alt="Robotic arm simulation"/></main>
 <script>
 const ids=["preset","tx","ty","tz","payload","damping","speed","frame"];
 const el=Object.fromEntries(ids.map(k=>[k,document.getElementById(k)]));
