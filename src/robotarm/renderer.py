@@ -294,12 +294,13 @@ def _hud(img, scn: Scenario, k: int, width: int, height: int) -> None:
     arm = scn.arms[0]
     ee = arm.ee[k]
     t = telemetry(scn)
+    angles = [np.degrees(a.rotation_error_rad[k]) for a in scn.arms if a.rotation_error_rad is not None]
     cells = [
-        ("END-EFFECTOR XYZ", f"{ee[0]:+.3f}  {ee[1]:+.3f}  {ee[2]:+.3f} m"),
-        ("IK ERROR", f"{arm.error_mm[k]:.3f} mm"),
-        ("MANIPULABILITY", f"{arm.manip[k]:.4f}"),
+        ("TOOL 1 XYZ" if len(scn.arms) > 1 else "END-EFFECTOR XYZ", f"{ee[0]:+.3f}  {ee[1]:+.3f}  {ee[2]:+.3f} m"),
+        ("MAX POSITION ERROR", f"{max(a.error_mm[k] for a in scn.arms):.3f} mm"),
+        ("MAX ANGLE ERROR", f"{max(angles):.2f} deg" if angles else "n/a"),
         ("PEAK TORQUE", f"{t['peak_torque_nm']:.1f} N·m"),
-        ("POWER", f"{arm.power[k]:.1f} W"),
+        ("TOTAL POWER", f"{sum(a.power[k] for a in scn.arms):.1f} W"),
     ]
     y0 = height * SS - 58 * s
     d.rectangle([0, y0 - 8 * s, width * SS, height * SS], fill=(8, 12, 20))

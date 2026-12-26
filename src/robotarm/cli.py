@@ -20,7 +20,7 @@ def _sim_args(p: argparse.ArgumentParser) -> None:
 
 
 def _kw(args: argparse.Namespace) -> dict:
-    return {"payload": args.payload, "damping": args.damping, "speed": args.speed, "frames": max(2, args.frames)}
+    return {"payload": args.payload, "damping": args.damping, "speed": args.speed, "frames": args.frames}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,7 +55,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return _run(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.command == "list":
         for p in list_presets():
             print(f"{p.key:18s} | {p.kind:10s} | {p.title} — {p.tagline}")
@@ -74,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         scn = simulate(args.preset, **_kw(args))
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(trajectory_json(scn), indent=1), encoding="utf-8")
+        out.write_text(json.dumps(trajectory_json(scn), indent=1, allow_nan=False), encoding="utf-8")
         print(f"Exported trajectory JSON: {out}")
         return 0
     if args.command == "sheet":

@@ -141,7 +141,11 @@ def simulate(
 ) -> Scenario:
     p = get_preset(key)
     damp = p.damping if damping is None else damping
-    dt = p.duration / max(frames - 1, 1) / max(speed, 1e-3)
+    if not isinstance(frames, int) or frames < 2 or not 0 < speed < np.inf:
+        raise ValueError("Use at least two frames and positive finite speed")
+    if payload is not None and not 0 <= payload < np.inf:
+        raise ValueError("Payload must be a nonnegative finite mass")
+    dt = p.duration / (frames - 1) / speed
     shift = np.array(target_shift)
 
     def run(model: ArmModel, side: float = 0.0) -> ArmTrace:
@@ -163,17 +167,24 @@ def simulate(
     return Scenario(p, arms, dt, frames)
 
 
-def telemetry(scn: Scenario) -> dict[str, float | str]:
+def telemetry(scn: Scenario) -> dict[str, float | str | None]:
     err = max(float(a.error_mm.max()) for a in scn.arms)
     rms = float(np.sqrt(np.mean(np.concatenate([a.error_mm for a in scn.arms]) ** 2)))
+    power = np.sum([a.power for a in scn.arms], axis=0)
+    angle = max((float(a.rotation_error_rad.max()) for a in scn.arms if a.rotation_error_rad is not None), default=None)
     return {
         "preset": scn.preset.key,
+        "duration_s": (scn.frames - 1) * scn.dt,
+        "max_rotation_error_rad": angle,
+        "unconverged_arm_samples": sum(int((~a.converged).sum()) for a in scn.arms if a.converged is not None),
         "frames": scn.frames,
         "max_error_mm": round(err, 4),
         "rms_error_mm": round(rms, 4),
         "min_manipulability": round(min(float(a.manip.min()) for a in scn.arms), 5),
         "peak_torque_nm": round(max(float(np.abs(a.torque).max()) for a in scn.arms), 2),
-        "peak_power_w": round(max(float(a.power.max()) for a in scn.arms), 2),
+        "peak_arm_power_w": round(max(float(a.power.max()) for a in scn.arms), 2),
+        "peak_power_w": round(float(power.max()), 2),
+        "absolute_mechanical_work_j": float(0.5 * scn.dt * (power[:-1] + power[1:]).sum()),
     }
 
 
@@ -182,6 +193,7 @@ def trajectory_json(scn: Scenario) -> dict:
         "generator": "robotarm 1.0.0",
         "telemetry": telemetry(scn),
         "dt": scn.dt,
+        "time_s": (np.arange(scn.frames) * scn.dt).tolist(),
         "arms": [
             {
                 "model": a.model.name,
@@ -189,6 +201,8 @@ def trajectory_json(scn: Scenario) -> dict:
                 "target_xyz_m": np.round(a.target, 6).tolist(),
                 "end_effector_xyz_m": np.round(a.ee, 6).tolist(),
                 "ik_error_mm": np.round(a.error_mm, 5).tolist(),
+                "ik_rotation_error_rad": a.rotation_error_rad.tolist() if a.rotation_error_rad is not None else None,
+                "ik_converged": a.converged.tolist() if a.converged is not None else None,
                 "manipulability": np.round(a.manip, 6).tolist(),
                 "joint_torque_nm": np.round(a.torque, 4).tolist(),
                 "power_w": np.round(a.power, 4).tolist(),

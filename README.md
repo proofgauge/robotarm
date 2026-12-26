@@ -10,7 +10,7 @@ CPU-only, pure Python + NumPy/Pillow, MIT licensed.
 ## Features
 
 - **Denavit-Hartenberg forward kinematics** for two serial 6R models (industrial pedestal arm and humanoid arm) and the analytic geometric Jacobian (linear + angular), cross-checked against finite differences.
-- **Damped least-squares (Levenberg-Marquardt) inverse kinematics** with warm starts, step limiting, joint-limit clamping and adaptive damping that grows as the manipulability index `w = sqrt(det(J Jᵀ))` drops near singularities. Position tracking stays sub-millimetre.
+- **Damped least-squares (Levenberg-Marquardt) inverse kinematics** with warm starts, step limiting, joint-limit clamping and adaptive damping that grows as the manipulability index `w = sqrt(det(J Jᵀ))` drops near singularities. Each sample records position and orientation errors separately.
 - **Minimum-jerk 5th-order polynomial** trajectories (10s³ − 15s⁴ + 6s⁵) through Cartesian waypoints.
 - **Torque & power telemetry**: gravity + payload joint torques τᵢ (N·m) from the geometric Jacobian columns, inertial terms from reflected link inertia, and actuator mechanical power Σ|τ·q̇| (W).
 - **Dark robotics-lab 3D renderer**: floor grid, metallic links, servo joints colour-coded by torque load (cyan → amber → red), glowing trajectory ribbons with weld sparks, payload boxes, joint-torque bar strip and a telemetry HUD.
@@ -41,6 +41,42 @@ robotarm studio --port 8765
 ```
 
 `render` and `trajectory` accept `--payload` (kg), `--damping` (λ), `--speed` and `--frames`.
+Use a nonnegative payload, positive damping and speed, and at least two frames.
+In Studio, changing the timeline reuses the current trajectory. The server keeps
+up to eight recent trajectories in memory.
+
+## Check a pose before reading the power plot
+
+```bash
+robotarm trajectory --preset singularity-dodge --frames 40 -o reach.json
+python -c 'import json; print(json.load(open("reach.json"))["telemetry"])'
+```
+
+In this example the largest position error is about 0.020 mm, yet six samples
+miss the requested pose. The largest angular error is about 0.817 rad (47°).
+Near a reach limit the solver can fall back to tracking position alone. Inspect
+`arms[i].ik_converged`, `ik_error_mm` and `ik_rotation_error_rad` at the same
+index in `time_s` to see where that happens.
+
+- `ik_dls` checks the final position against `tol` (default 0.00002 m). With
+  a target orientation, the rotation angle must also be below 0.001 rad.
+  A half-turn has error π rad. A position-only request has no angular
+  measurement (`rotation_error_rad` is `None`).
+- `unconverged_arm_samples` counts missed poses across all arms. A frame can
+  contribute two misses in a two-arm scene.
+- `peak_power_w` is the peak of the simultaneous sum of absolute joint powers.
+  The original per-arm maximum is now available as `peak_arm_power_w`.
+  For `dual-arm-handover` at 40 frames these are about 99.92 W and 61.25 W.
+  Integrating the total with the trapezoidal rule gives
+  `absolute_mechanical_work_j` (about 126 J). This measure counts both driving
+  and braking effort and cannot predict electrical consumption.
+
+The model places each link mass at its distal frame and uses diagonal link
+inertia. It computes payload acceleration from sampled end-effector positions
+and includes its contribution once via the transposed linear Jacobian.
+Changing the frame count can change numerical derivatives and peak loads.
+This educational simulation omits contact forces, motor losses, collision
+checks and hardware limits beyond the model's joint ranges.
 
 ## Python API
 
