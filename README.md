@@ -66,9 +66,9 @@ index in `time_s` to see where that happens.
   contribute two misses in a two-arm scene.
 - `peak_power_w` is the peak of the simultaneous sum of absolute joint powers.
   The original per-arm maximum is now available as `peak_arm_power_w`.
-  For `dual-arm-handover` at 40 frames these are about 99.92 W and 61.25 W.
+  For `dual-arm-handover` at 40 frames these are about 127.59 W and 78.04 W.
   Integrating the total with the trapezoidal rule gives
-  `absolute_mechanical_work_j` (about 126 J). This measure counts both driving
+  `absolute_mechanical_work_j` (about 137 J). This measure counts both driving
   and braking effort and cannot predict electrical consumption.
 
 The model places each link mass at its distal frame and uses diagonal link
@@ -77,6 +77,31 @@ and includes its contribution once via the transposed linear Jacobian.
 Changing the frame count can change numerical derivatives and peak loads.
 This educational simulation omits contact forces, motor losses, collision
 checks and hardware limits beyond the model's joint ranges.
+
+## Compare the same motion at two frame counts
+
+```python
+from robotarm.presets import build_targets
+import numpy as np
+
+a, load = build_targets("pick-and-place", 53)
+b, fine_load = build_targets("pick-and-place", 105)
+np.testing.assert_allclose(a, b[::2], atol=1e-12)
+np.testing.assert_array_equal(load, fine_load[::2])
+```
+
+Each waypoint segment is sampled directly from its fifth-order time law.
+The payload changes at the pickup and release waypoints. Empty intervals
+carry zero payload, and a zero override leaves the entire motion unloaded.
+Increasing the frame count changes the sampled derivatives but preserves
+targets at common times.
+
+During the handover pause, the two tools sit on opposite edges of an 8 cm
+cube. The trajectory JSON field `handover_anchor_xyz_m` follows the centre
+of its top face as inferred from the arm currently carrying the load.
+An empty transfer has a null anchor. The load switches at half duration.
+The force model still treats the load as a point at the active tool and
+omits grasp and contact forces.
 
 ## Python API
 

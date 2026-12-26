@@ -9,7 +9,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .kinematics import ArmTrace
-from .presets import PRESET_LIST, Scenario, simulate, telemetry
+from .presets import (
+    HANDOVER_HALF_WIDTH,
+    PRESET_LIST,
+    Scenario,
+    handover_anchor,
+    simulate,
+    telemetry,
+)
 
 SS = 2  # supersampling factor
 BG_TOP = (9, 13, 22)
@@ -169,7 +176,7 @@ def _ribbon(img: Image.Image, cam: Camera, pts: np.ndarray, upto: int, accent, w
 def _payload_box(draw, cam: Camera, p, size: float, color) -> None:
     s = size
     x, y, z = p
-    z = z - s * 1.2
+    z = z - s
     corners = np.array([[x + sx * s, y + sy * s, z + sz * s] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
     pr = cam.project(corners)
     faces = [(0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)]
@@ -240,9 +247,10 @@ def render_frame(
         d = ImageDraw.Draw(img)
         # gripper
         ee = pts[5]
-        if arm.payload[k] > 0.45:
+        if arm.payload[k] > 0:
             col = (70, 200, 120) if p.key == "optimus-reach" else (210, 170, 80)
-            _payload_box(d, cam, ee, 0.045 if not dual else 0.04, col)
+            anchor = handover_anchor(arm, k) if dual else ee
+            _payload_box(d, cam, anchor, HANDOVER_HALF_WIDTH if dual else 0.045, col)
         c = cam.project([ee])[0]
         rr = rad * cam.scale * 0.5
         d.ellipse([c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr], outline=(230, 240, 255), width=SS)
