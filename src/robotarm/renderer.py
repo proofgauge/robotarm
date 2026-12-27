@@ -8,8 +8,16 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from ._output import output_path, save_image
 from .kinematics import ArmTrace
-from .presets import PRESET_LIST, Scenario, simulate, telemetry
+from .presets import (
+    HANDOVER_HALF_WIDTH,
+    PRESET_LIST,
+    Scenario,
+    handover_anchor,
+    simulate,
+    telemetry,
+)
 
 SS = 2  # supersampling factor
 BG_TOP = (9, 13, 22)
@@ -169,7 +177,7 @@ def _ribbon(img: Image.Image, cam: Camera, pts: np.ndarray, upto: int, accent, w
 def _payload_box(draw, cam: Camera, p, size: float, color) -> None:
     s = size
     x, y, z = p
-    z = z - s * 1.2
+    z = z - s
     corners = np.array([[x + sx * s, y + sy * s, z + sz * s] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
     pr = cam.project(corners)
     faces = [(0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5)]
@@ -240,9 +248,10 @@ def render_frame(
         d = ImageDraw.Draw(img)
         # gripper
         ee = pts[5]
-        if arm.payload[k] > 0.45:
+        if arm.payload[k] > 0:
             col = (70, 200, 120) if p.key == "optimus-reach" else (210, 170, 80)
-            _payload_box(d, cam, ee, 0.045 if not dual else 0.04, col)
+            anchor = handover_anchor(arm, k) if dual else ee
+            _payload_box(d, cam, anchor, HANDOVER_HALF_WIDTH if dual else 0.045, col)
         c = cam.project([ee])[0]
         rr = rad * cam.scale * 0.5
         d.ellipse([c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr], outline=(230, 240, 255), width=SS)
@@ -294,12 +303,13 @@ def _hud(img, scn: Scenario, k: int, width: int, height: int) -> None:
     arm = scn.arms[0]
     ee = arm.ee[k]
     t = telemetry(scn)
+    angles = [np.degrees(a.rotation_error_rad[k]) for a in scn.arms if a.rotation_error_rad is not None]
     cells = [
-        ("END-EFFECTOR XYZ", f"{ee[0]:+.3f}  {ee[1]:+.3f}  {ee[2]:+.3f} m"),
-        ("IK ERROR", f"{arm.error_mm[k]:.3f} mm"),
-        ("MANIPULABILITY", f"{arm.manip[k]:.4f}"),
+        ("TOOL 1 XYZ" if len(scn.arms) > 1 else "END-EFFECTOR XYZ", f"{ee[0]:+.3f}  {ee[1]:+.3f}  {ee[2]:+.3f} m"),
+        ("MAX POSITION ERROR", f"{max(a.error_mm[k] for a in scn.arms):.3f} mm"),
+        ("MAX ANGLE ERROR", f"{max(angles):.2f} deg" if angles else "n/a"),
         ("PEAK TORQUE", f"{t['peak_torque_nm']:.1f} N·m"),
-        ("POWER", f"{arm.power[k]:.1f} W"),
+        ("TOTAL POWER", f"{sum(a.power[k] for a in scn.arms):.1f} W"),
     ]
     y0 = height * SS - 58 * s
     d.rectangle([0, y0 - 8 * s, width * SS, height * SS], fill=(8, 12, 20))
@@ -313,17 +323,30 @@ def _hud(img, scn: Scenario, k: int, width: int, height: int) -> None:
             d.line([i * cw, y0, i * cw, height * SS - 10 * s], fill=(36, 50, 76), width=int(s))
 
 
-def render_preset(key: str, output: str | Path, frame: float = 0.62, width: int = 960, height: int = 600, **kw) -> Path:
-    scn = simulate(key, frames=60, **kw)
-    k = int(round(frame * (scn.frames - 1)))
+def render_preset(
+    key: str,
+    output: str | Path,
+    frame: float = 0.62,
+    width: int = 960,
+    height: int = 600,
+    *,
+    overwrite: bool = True,
+    **kw,
+) -> Path:
+    out = output_path(output, ".png", overwrite=overwrite)
+    if not math.isfinite(frame):
+        raise ValueError("Frame position must be finite")
+    scn = simulate(key, **kw)
+    k = int(round(min(max(frame, 0.0), 1.0) * (scn.frames - 1)))
     img = render_frame(scn, k, width, height)
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out, format="PNG")
+    save_image(img, out, overwrite=overwrite)
     return out
 
 
-def render_proof_sheet(output: str | Path = "docs/proof-sheet.png", frames: int = 60) -> Path:
+def render_proof_sheet(
+    output: str | Path = "docs/proof-sheet.png", frames: int = 60, *, overwrite: bool = True
+) -> Path:
+    out = output_path(output, ".png", overwrite=overwrite)
     tw, th = 640, 400
     cols, rows = 3, 2
     pad, header = 16, 64
@@ -343,13 +366,18 @@ def render_proof_sheet(output: str | Path = "docs/proof-sheet.png", frames: int 
         y = header + pad + r * (th + pad)
         sheet.paste(tile, (x, y))
         ImageDraw.Draw(sheet).rectangle([x, y, x + tw - 1, y + th - 1], outline=(40, 56, 84), width=1)
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG")
+    save_image(sheet, out, overwrite=overwrite)
     return out
 
 
-def render_demo_gif(output: str | Path = "docs/demo.gif", presets: tuple[str, ...] | None = None, frames_per: int = 16) -> Path:
+def render_demo_gif(
+    output: str | Path = "docs/demo.gif",
+    presets: tuple[str, ...] | None = None,
+    frames_per: int = 16,
+    *,
+    overwrite: bool = True,
+) -> Path:
+    out = output_path(output, ".gif", overwrite=overwrite)
     keys = presets or tuple(p.key for p in PRESET_LIST)
     imgs = []
     for key in keys:
@@ -357,7 +385,8 @@ def render_demo_gif(output: str | Path = "docs/demo.gif", presets: tuple[str, ..
         for k in range(frames_per):
             imgs.append(render_frame(scn, k, 480, 270))
     pal = [im.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE) for im in imgs]
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pal[0].save(out, save_all=True, append_images=pal[1:], duration=100, loop=0, optimize=True)
+    save_image(
+        pal[0], out, overwrite=overwrite, save_all=True, append_images=pal[1:],
+        duration=100, loop=0, optimize=True,
+    )
     return out

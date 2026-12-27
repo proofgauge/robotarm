@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import threading
+from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -11,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 from .presets import PRESET_KEYS, PRESET_LIST, get_preset, simulate, telemetry, trajectory_json
 from .renderer import render_frame
 
-_HTML = """<!doctype html>
+_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>robotarm Studio — 6-DOF IK &amp; Torque Lab</title>
@@ -31,8 +34,48 @@ a.dl.primary{background:#06b6d4;border-color:#22d3ee;color:#04101d}
 .stats{font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);background:#08101e;border:1px solid var(--border);border-radius:6px;padding:10px;line-height:1.6;white-space:pre-line}
 main{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 #preview{max-width:100%;max-height:86vh;border:1px solid var(--border);border-radius:8px;box-shadow:0 16px 48px rgba(0,0,0,.6)}
+
+:root { color-scheme: dark; }
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+button:focus-visible, a:focus-visible {
+  outline: 3px solid #88dbff;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}
+
+nav { display: none; }
+aside, main { min-width: 0; }
+aside { overflow-wrap: anywhere; }
+aside select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+main img { box-sizing: border-box; min-width: 0; height: auto; object-fit: contain; }
+@media (max-width: 800px) {
+  body { flex-direction: column; }
+  nav {
+    position: sticky; top: 0; z-index: 2; display: flex;
+    background: #0c111c; border-bottom: 1px solid #30394c;
+  }
+  nav a {
+    flex: 1; text-align: center; padding: 14px 6px; color: #cce7ff;
+    font-size: 14px; line-height: 20px; text-underline-offset: 4px;
+  }
+  nav a:focus-visible { outline-offset: -4px; }
+  aside, main {
+    width: 100%; box-sizing: border-box; scroll-margin-top: 56px;
+  }
+  aside { padding: 16px; border-right: 0; }
+  aside input[type=range] { margin-inline: 0; min-height: 28px; }
+  aside select, aside button { min-height: 38px; }
+  main { padding: 12px; flex: none; }
+  main img { width: 100%; max-height: none; }
+}
 </style></head><body>
-<aside>
+<nav aria-label="Studio sections">
+  <a href="#settings">Settings</a>
+  <a href="#stage">Preview</a>
+</nav>
+<aside id="settings" tabindex="-1">
 <div><h1>ROBOTARM STUDIO</h1><div class="sub">6-DOF IK · Minimum-Jerk · Torque Telemetry · MIT</div></div>
 <label>Preset<select id="preset">__OPTIONS__</select></label>
 <label><span class="row"><span>Target shift X</span><span id="v_tx">0.00 m</span></span><input id="tx" type="range" min="-0.2" max="0.2" step="0.01" value="0"/></label>
@@ -48,11 +91,11 @@ main{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
 </div>
 <div class="stats" id="stats">Loading telemetry...</div>
 </aside>
-<main><img id="preview" alt="Robotic arm simulation"/></main>
+<main id="stage" tabindex="-1"><img id="preview" alt="Robotic arm simulation"/></main>
 <script>
 const ids=["preset","tx","ty","tz","payload","damping","speed","frame"];
 const el=Object.fromEntries(ids.map(k=>[k,document.getElementById(k)]));
-let timer=null, touched={payload:false,damping:false};
+let timer=null, touched={payload:false,damping:false}, lastModel=null;
 function q(){const p=new URLSearchParams({preset:el.preset.value,tx:el.tx.value,ty:el.ty.value,tz:el.tz.value,speed:el.speed.value,frame:el.frame.value});
  if(touched.payload)p.set("payload",el.payload.value); if(touched.damping)p.set("damping",el.damping.value); return p.toString();}
 function refresh(){
@@ -64,10 +107,29 @@ function refresh(){
  const s=q(); document.getElementById("preview").src="/api/render.png?"+s;
  document.getElementById("dlPng").href="/api/render.png?"+s+"&download=1";
  document.getElementById("dlJson").href="/api/trajectory.json?"+s;
- fetch("/api/telemetry?"+s).then(r=>r.json()).then(d=>{document.getElementById("stats").textContent=
-  "PRESET: "+d.preset+"\nMAX IK ERROR: "+d.max_error_mm.toFixed(3)+" mm\nRMS IK ERROR: "+d.rms_error_mm.toFixed(3)+
-  " mm\nMIN MANIPULABILITY: "+d.min_manipulability.toFixed(4)+"\nPEAK TORQUE: "+d.peak_torque_nm.toFixed(1)+
-  " N·m\nPEAK POWER: "+d.peak_power_w.toFixed(1)+" W";}).catch(()=>{});
+ const model=new URLSearchParams(s);
+ model.delete("frame");
+ const key=model.toString();
+ if(key===lastModel)return;
+ lastModel=key;
+ const stats=document.getElementById("stats");
+ stats.textContent="Calculating trajectory...";
+ fetch("/api/telemetry?"+key).then(r=>r.json()).then(d=>{
+  if(key!==lastModel)return;
+  if(d.error)throw new Error(d.error);
+  stats.textContent=[
+   "PRESET  "+d.preset,
+   "MAX POSITION ERROR  "+d.max_error_mm.toFixed(3)+" mm",
+   "MAX ROTATION ERROR  "+(d.max_rotation_error_rad*180/Math.PI).toFixed(3)+" deg",
+   "UNCONVERGED ARM SAMPLES  "+d.unconverged_arm_samples,
+   "MIN MANIPULABILITY  "+d.min_manipulability.toFixed(4),
+   "PEAK TORQUE  "+d.peak_torque_nm.toFixed(1)+" N·m",
+   "PEAK TOTAL POWER  "+d.peak_power_w.toFixed(1)+" W",
+   "ABSOLUTE WORK  "+d.absolute_mechanical_work_j.toFixed(1)+" J"
+  ].join("\n");
+ }).catch(error=>{
+  if(key===lastModel){stats.textContent=error.message;lastModel=null;}
+ });
 }
 ids.forEach(k=>el[k].addEventListener("input",()=>{if(k==="payload"||k==="damping")touched[k]=true;refresh();}));
 document.getElementById("resetBtn").onclick=()=>{["tx","ty","tz"].forEach(k=>el[k].value=0);el.speed.value=1;el.frame.value=0.6;touched={payload:false,damping:false};refresh();};
@@ -89,27 +151,37 @@ def parse_params(query: dict[str, list[str]]) -> dict:
     def f(name: str, default: float | None) -> float | None:
         if name not in query:
             return default
-        return float(query[name][0])
+        value = float(query[name][0])
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be finite")
+        return value
 
     return {
         "preset": preset,
         "payload": f("payload", None),
         "damping": f("damping", None),
-        "speed": float(f("speed", 1.0) or 1.0),
+        "speed": float(f("speed", 1.0)),
         "target_shift": (float(f("tx", 0.0) or 0.0), float(f("ty", 0.0) or 0.0), float(f("tz", 0.0) or 0.0)),
         "frame": min(max(float(f("frame", 0.6) or 0.0), 0.0), 1.0),
     }
 
 
+_simulation_lock = threading.Lock()
+_cached_simulation = lru_cache(maxsize=8)(simulate)
+
+
 def _scenario(params: dict, frames: int = 48):
-    return simulate(
-        params["preset"],
-        frames=frames,
-        payload=params["payload"],
-        damping=params["damping"],
-        speed=params["speed"],
-        target_shift=params["target_shift"],
-    )
+    # Concurrent requests for the frame and telemetry share one immutable
+    # trajectory. Moving the timeline only changes which sample is drawn.
+    with _simulation_lock:
+        return _cached_simulation(
+            params["preset"],
+            frames=frames,
+            payload=params["payload"],
+            damping=params["damping"],
+            speed=params["speed"],
+            target_shift=params["target_shift"],
+        )
 
 
 class StudioHandler(BaseHTTPRequestHandler):

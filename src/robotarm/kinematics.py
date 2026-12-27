@@ -142,7 +142,22 @@ def clamp_joints(model: ArmModel, q: np.ndarray) -> np.ndarray:
 
 
 def rotation_error(r_cur: np.ndarray, r_des: np.ndarray) -> np.ndarray:
-    return 0.5 * sum(np.cross(r_cur[:, i], r_des[:, i]) for i in range(3))
+    """World-frame rotation vector with magnitude in [0, pi] radians."""
+    delta = r_des @ r_cur.T
+    skew = 0.5 * np.array([delta[2, 1] - delta[1, 2], delta[0, 2] - delta[2, 0],
+                           delta[1, 0] - delta[0, 1]])
+    sine = np.linalg.norm(skew)
+    cosine = np.clip((np.trace(delta) - 1.0) / 2, -1.0, 1.0)
+    angle = np.arctan2(sine, cosine)
+    if sine > 1e-7:
+        return skew * (angle / sine)
+    if cosine > 0:
+        return skew
+    # Near pi the skew part vanishes. The symmetric part retains the axis
+    # as the eigenvector of eigenvalue one. Pick a repeatable sign at pi.
+    axis = np.linalg.eigh(delta + delta.T)[1][:, -1]
+    direction = np.dot(axis, skew) if sine > 1e-12 else axis[np.argmax(np.abs(axis))]
+    return axis * (angle if direction >= 0 else -angle)
 
 
 @dataclass
@@ -151,6 +166,7 @@ class IKResult:
     error: float
     iterations: int
     converged: bool
+    rotation_error_rad: float | None = None
 
 
 def ik_dls(
@@ -164,8 +180,19 @@ def ik_dls(
     rot_weight: float = 0.25,
 ) -> IKResult:
     """Damped least-squares (Levenberg-Marquardt) IK with joint-limit clamping."""
-    q = clamp_joints(model, np.asarray(q0, dtype=float).copy())
+    q = np.asarray(q0, dtype=float)
     target = np.asarray(target, dtype=float)
+    if q.shape != (model.dof,) or target.shape != (3,) or not np.isfinite(q).all() or not np.isfinite(target).all():
+        raise ValueError("Expected finite joint angles and an xyz target")
+    if not 0 < tol < np.inf or not 0 < damping < np.inf or max_iter < 0:
+        raise ValueError("Use positive tolerance and damping and a nonnegative iteration limit")
+    if target_rot is not None:
+        target_rot = np.asarray(target_rot, dtype=float)
+        if (target_rot.shape != (3, 3) or not np.isfinite(target_rot).all()
+                or not np.allclose(target_rot.T @ target_rot, np.eye(3), atol=1e-7, rtol=0)
+                or np.linalg.det(target_rot) < 0 or not 0 < rot_weight < np.inf):
+            raise ValueError("Expected a proper rotation matrix and positive rotational weight")
+    q = clamp_joints(model, q)
     err = np.inf
     it = 0
     for it in range(1, max_iter + 1):  # noqa: B007
@@ -195,7 +222,9 @@ def ik_dls(
         q = clamp_joints(model, q + dq)
     t = fk(model, q)
     err = float(np.linalg.norm(target - t[:3, 3]))
-    return IKResult(q=q, error=err, iterations=it, converged=err < 1e-3)
+    angular = None if target_rot is None else float(np.linalg.norm(rotation_error(t[:3, :3], target_rot)))
+    converged = err < tol and (angular is None or angular < 1e-3)
+    return IKResult(q=q, error=err, iterations=it, converged=converged, rotation_error_rad=angular)
 
 
 def min_jerk(s: np.ndarray | float) -> np.ndarray | float:
@@ -229,38 +258,34 @@ class ArmTrace:
     power: np.ndarray  # (N,)
     payload: np.ndarray  # (N,)
     points: list[np.ndarray] = field(default_factory=list)
+    rotation_error_rad: np.ndarray | None = None
+    converged: np.ndarray | None = None
 
 
 def joint_torques(
     model: ArmModel, q: np.ndarray, qdd: np.ndarray, payload: float, payload_accel: np.ndarray | None = None
 ) -> np.ndarray:
-    """Quasi-static gravity + diagonal inertial joint torques (N*m)."""
-    f = fk_frames(model, q)
-    tau = np.zeros(model.dof)
-    # Link COMs approximated at the distal frame origin of each link.
-    coms = [f[i + 1][:3, 3] for i in range(model.dof)]
-    masses = list(model.link_mass)
-    pe = f[-1][:3, 3]
-    tool_force = np.array([0.0, 0.0, -payload * G])
-    if payload_accel is not None:
-        tool_force = tool_force + payload * payload_accel
+    """Approximate actuator effort for distal point masses in SI units."""
+    frames = fk_frames(model, q)
+    coms = np.array([t[:3, 3] for t in frames[1:]])
+    tau = np.empty(model.dof)
     for i in range(model.dof):
-        z = f[i][:3, 2]
-        o = f[i][:3, 3]
-        m = 0.0
-        for k in range(i, model.dof):
-            fg = np.array([0.0, 0.0, -masses[k] * G])
-            m += float(np.dot(z, np.cross(coms[k] - o, fg)))
-        m += float(np.dot(z, np.cross(pe - o, tool_force)))
-        tau[i] = -m
-    # Reflected inertia grows with the squared lever arm of downstream mass.
-    for i in range(model.dof):
-        o = f[i][:3, 3]
-        inertia = 0.05
-        for k in range(i, model.dof):
-            inertia += masses[k] * float(np.sum((coms[k] - o) ** 2))
-        inertia += payload * float(np.sum((pe - o) ** 2))
-        tau[i] += inertia * qdd[i]
+        z, origin = frames[i][:3, 2], frames[i][:3, 3]
+        # Each velocity Jacobian column has magnitude equal to perpendicular
+        # distance from the axis. Axial offsets contribute no reflected inertia.
+        columns = np.cross(z, coms[i:] - origin)
+        masses = np.asarray(model.link_mass[i:])
+        effort = G * float(masses @ columns[:, 2])
+        inertia = 0.05 + float(masses @ np.sum(columns**2, axis=1))
+        tool = columns[-1]
+        effort += payload * G * tool[2]
+        if payload_accel is None:
+            inertia += payload * float(tool @ tool)
+        else:
+            # The supplied acceleration already includes joint accelerations.
+            # Add J^T m a once, with the actuator (support) sign.
+            effort += payload * float(tool @ payload_accel)
+        tau[i] = effort + inertia * qdd[i]
     return tau
 
 
@@ -275,8 +300,12 @@ def simulate_arm(
 ) -> ArmTrace:
     """Track a Cartesian target path with warm-started DLS IK and compute telemetry."""
     targets = np.asarray(targets, dtype=float)
+    if not 0 < dt < np.inf or targets.ndim != 2 or targets.shape[1] != 3 or not len(targets):
+        raise ValueError("Use a positive finite time interval and at least one xyz target")
     n = len(targets)
     pay = np.full(n, float(payload)) if np.isscalar(payload) else np.asarray(payload, dtype=float)
+    if pay.shape != (n,) or not np.isfinite(pay).all() or np.any(pay < 0):
+        raise ValueError("Payload must be a nonnegative finite mass for each frame")
     if q_seed is None:
         q_seed = np.array([0.0, -0.6, 1.2, 0.0, 0.9, 0.0])
     rot = None
@@ -291,6 +320,8 @@ def simulate_arm(
     man = np.zeros(n)
     q = np.asarray(q_seed, dtype=float)
     pts = []
+    angular = np.empty(n) if rot is not None else None
+    converged = np.zeros(n, dtype=bool)
     for k in range(n):
         res = ik_dls(model, targets[k], q, target_rot=rot, damping=damping)
         if res.error > 1e-3 and rot is not None:
@@ -299,7 +330,12 @@ def simulate_arm(
                 res = alt
         q = res.q
         qs[k] = q
-        ee[k] = fk(model, q)[:3, 3]
+        pose = fk(model, q)
+        ee[k] = pose[:3, 3]
+        converged[k] = res.converged
+        if angular is not None:
+            angular[k] = np.linalg.norm(rotation_error(pose[:3, :3], rot))
+            converged[k] &= angular[k] < 1e-3
         err[k] = res.error * 1000.0
         man[k] = manipulability(model, q)
         pts.append(link_points(model, q))
@@ -310,4 +346,4 @@ def simulate_arm(
     for k in range(n):
         torque[k] = joint_torques(model, qs[k], qdd[k], float(pay[k]), acc[k])
     power = np.sum(np.abs(torque * qd), axis=1)
-    return ArmTrace(model, qs, targets, ee, err, man, torque, power, pay, pts)
+    return ArmTrace(model, qs, targets, ee, err, man, torque, power, pay, pts, angular, converged)

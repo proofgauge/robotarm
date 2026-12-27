@@ -163,16 +163,17 @@ def test_renderer_frame_and_sheet(tmp_path):
     from robotarm.renderer import render_proof_sheet
 
     out = render_proof_sheet(tmp_path / "sheet.png", frames=12)
-    assert Image.open(out).size == (1984, 912)
+    with Image.open(out) as image:
+        assert image.size == (1984, 912)
 
 
 def test_demo_gif(tmp_path):
     from robotarm.renderer import render_demo_gif
 
     out = render_demo_gif(tmp_path / "demo.gif", presets=("figure-eight",), frames_per=4)
-    im = Image.open(out)
-    assert im.size == (480, 270)
-    assert im.n_frames == 4
+    with Image.open(out) as im:
+        assert im.size == (480, 270)
+        assert im.n_frames == 4
 
 
 def test_cli(tmp_path, capsys):
@@ -180,7 +181,8 @@ def test_cli(tmp_path, capsys):
     assert "figure-eight" in capsys.readouterr().out
     png = tmp_path / "f.png"
     assert cli_main(["render", "--preset", "optimus-reach", "--frames", "10", "-o", str(png)]) == 0
-    assert Image.open(png).size == (960, 600)
+    with Image.open(png) as image:
+        assert image.size == (960, 600)
     js = tmp_path / "t.json"
     assert cli_main(["trajectory", "--preset", "pick-and-place", "--frames", "10", "--payload", "4", "-o", str(js)]) == 0
     data = json.loads(js.read_text())
@@ -215,7 +217,8 @@ def test_studio_server_endpoints():
         assert traj["arms"][0]["joint_torque_nm"]
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(base + "/api/telemetry?preset=bad")
-        assert e.value.code == 400
+        with e.value as response:
+            assert response.code == 400
     finally:
         server.shutdown()
         server.server_close()
