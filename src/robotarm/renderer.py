@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from ._output import output_path, save_image
 from .kinematics import ArmTrace
 from .presets import (
     HANDOVER_HALF_WIDTH,
@@ -322,17 +323,30 @@ def _hud(img, scn: Scenario, k: int, width: int, height: int) -> None:
             d.line([i * cw, y0, i * cw, height * SS - 10 * s], fill=(36, 50, 76), width=int(s))
 
 
-def render_preset(key: str, output: str | Path, frame: float = 0.62, width: int = 960, height: int = 600, **kw) -> Path:
-    scn = simulate(key, frames=60, **kw)
-    k = int(round(frame * (scn.frames - 1)))
+def render_preset(
+    key: str,
+    output: str | Path,
+    frame: float = 0.62,
+    width: int = 960,
+    height: int = 600,
+    *,
+    overwrite: bool = True,
+    **kw,
+) -> Path:
+    out = output_path(output, ".png", overwrite=overwrite)
+    if not math.isfinite(frame):
+        raise ValueError("Frame position must be finite")
+    scn = simulate(key, **kw)
+    k = int(round(min(max(frame, 0.0), 1.0) * (scn.frames - 1)))
     img = render_frame(scn, k, width, height)
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out, format="PNG")
+    save_image(img, out, overwrite=overwrite)
     return out
 
 
-def render_proof_sheet(output: str | Path = "docs/proof-sheet.png", frames: int = 60) -> Path:
+def render_proof_sheet(
+    output: str | Path = "docs/proof-sheet.png", frames: int = 60, *, overwrite: bool = True
+) -> Path:
+    out = output_path(output, ".png", overwrite=overwrite)
     tw, th = 640, 400
     cols, rows = 3, 2
     pad, header = 16, 64
@@ -352,13 +366,18 @@ def render_proof_sheet(output: str | Path = "docs/proof-sheet.png", frames: int 
         y = header + pad + r * (th + pad)
         sheet.paste(tile, (x, y))
         ImageDraw.Draw(sheet).rectangle([x, y, x + tw - 1, y + th - 1], outline=(40, 56, 84), width=1)
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(out, format="PNG")
+    save_image(sheet, out, overwrite=overwrite)
     return out
 
 
-def render_demo_gif(output: str | Path = "docs/demo.gif", presets: tuple[str, ...] | None = None, frames_per: int = 16) -> Path:
+def render_demo_gif(
+    output: str | Path = "docs/demo.gif",
+    presets: tuple[str, ...] | None = None,
+    frames_per: int = 16,
+    *,
+    overwrite: bool = True,
+) -> Path:
+    out = output_path(output, ".gif", overwrite=overwrite)
     keys = presets or tuple(p.key for p in PRESET_LIST)
     imgs = []
     for key in keys:
@@ -366,7 +385,8 @@ def render_demo_gif(output: str | Path = "docs/demo.gif", presets: tuple[str, ..
         for k in range(frames_per):
             imgs.append(render_frame(scn, k, 480, 270))
     pal = [im.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE) for im in imgs]
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    pal[0].save(out, save_all=True, append_images=pal[1:], duration=100, loop=0, optimize=True)
+    save_image(
+        pal[0], out, overwrite=overwrite, save_all=True, append_images=pal[1:],
+        duration=100, loop=0, optimize=True,
+    )
     return out

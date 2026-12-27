@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
+import math
 
+from ._output import output_path, save_image, save_json
 from .presets import PRESET_KEYS, get_preset, list_presets, simulate, telemetry, trajectory_json
 from .renderer import render_demo_gif, render_frame, render_proof_sheet
 from .studio import run_studio
@@ -48,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo = sub.add_parser("demo", help="Render the animated demo GIF (480x270, 10 fps)")
     p_demo.add_argument("-o", "--output", default="docs/demo.gif")
 
+    for writer in (p_ren, p_traj, p_sheet, p_demo):
+        writer.add_argument("--force", action="store_true", help="Replace an existing regular file")
+
     p_studio = sub.add_parser("studio", help="Launch the dark-mode local web studio")
     p_studio.add_argument("--host", default="127.0.0.1")
     p_studio.add_argument("--port", type=int, default=8765)
@@ -59,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return _run(args)
-    except ValueError as exc:
+    except (OSError, ValueError, OverflowError) as exc:
         parser.error(str(exc))
 
 
@@ -69,27 +73,28 @@ def _run(args: argparse.Namespace) -> int:
             print(f"{p.key:18s} | {p.kind:10s} | {p.title} — {p.tagline}")
         return 0
     if args.command == "render":
+        out = output_path(args.output, ".png", overwrite=args.force)
+        if not math.isfinite(args.frame):
+            raise ValueError("Frame position must be finite")
         get_preset(args.preset)
         scn = simulate(args.preset, **_kw(args))
         k = int(round(min(max(args.frame, 0.0), 1.0) * (scn.frames - 1)))
         img = render_frame(scn, k, args.width, args.height)
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        img.save(out, format="PNG")
+        save_image(img, out, overwrite=args.force)
         print(f"Rendered PNG: {out} ({args.width}x{args.height}) {json.dumps(telemetry(scn))}")
         return 0
     if args.command == "trajectory":
+        out = output_path(args.output, ".json", overwrite=args.force)
         scn = simulate(args.preset, **_kw(args))
-        out = Path(args.output)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(trajectory_json(scn), indent=1, allow_nan=False), encoding="utf-8")
+        text = json.dumps(trajectory_json(scn), indent=1, allow_nan=False)
+        save_json(text, out, overwrite=args.force)
         print(f"Exported trajectory JSON: {out}")
         return 0
     if args.command == "sheet":
-        print(f"Rendered proof sheet: {render_proof_sheet(args.output)}")
+        print(f"Rendered proof sheet: {render_proof_sheet(args.output, overwrite=args.force)}")
         return 0
     if args.command == "demo":
-        out = render_demo_gif(args.output)
+        out = render_demo_gif(args.output, overwrite=args.force)
         print(f"Rendered demo GIF: {out} ({out.stat().st_size:,} bytes)")
         return 0
     if args.command == "studio":

@@ -35,8 +35,8 @@ pip install -e .
 robotarm list
 robotarm render --preset figure-eight --frame 0.7 -o figure8.png
 robotarm trajectory --preset pick-and-place --payload 8 -o pick.json
-robotarm sheet -o docs/proof-sheet.png
-robotarm demo -o docs/demo.gif
+robotarm sheet -o proof-sheet.png
+robotarm demo -o demo.gif
 robotarm studio --port 8765
 ```
 
@@ -44,6 +44,37 @@ robotarm studio --port 8765
 Use a nonnegative payload, positive damping and speed, and at least two frames.
 In Studio, changing the timeline reuses the current trajectory. The server keeps
 up to eight recent trajectories in memory.
+
+## Keeping exports separate
+
+Use `.png` for `render` and `sheet`, `.json` for `trajectory` and `.gif` for `demo`.
+The CLI checks the suffix before simulating. It exits with status 2 if the name
+is already taken. Add `--force` to update an existing regular file. This flag
+still rejects a mismatched suffix, a directory or a symlink.
+
+Try this short offline example in a fresh directory.
+
+```sh
+robotarm trajectory --preset figure-eight --frames 3 -o trace.json
+robotarm render --preset figure-eight --frames 3 --width 320 --height 180 -o pose.png
+robotarm trajectory --preset figure-eight --frames 3 --speed 2 --force -o trace.json
+```
+
+The updated JSON contains three samples over three seconds. The PNG stays
+unchanged. The three samples exercise the file formats. Use more samples for
+motion analysis.
+
+The Python writers in `robotarm.renderer` retain their previous replacement
+default. Pass `overwrite=False` to `render_preset`, `render_proof_sheet` or
+`render_demo_gif` to protect an existing output.
+
+Allow space for a new copy beside the destination. The writers check the staged
+image or JSON byte count before publishing the file. An ordinary write failure
+or cancellation before replacement leaves the previous export intact. Keep
+backups for crashes and avoid concurrent writers using `--force`.
+
+Run `python -m pytest -q tests/test_file_exports.py` to check the output formats,
+short writes, interruptions and filename conflicts.
 
 ## Check a pose before reading the power plot
 
